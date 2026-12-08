@@ -12,7 +12,7 @@ flowchart TD
     E --> F[Mean temperature and wind speed]
     C --> G[Inner join on timestamp]
     F --> G
-    G --> H[Value screening and 23-observation-per-day filter]
+    G --> H[Value screening and 23-distinct-hours-per-day filter]
     H --> I[cleaned_combined_data.csv]
     H --> J[cleaned_min_hours_23.csv]
     J --> K[Hour sine/cosine and demand lags]
@@ -51,7 +51,7 @@ flowchart TD
 6. Calculate row-wise mean temperature and mean wind speed.
 7. Merge the weather means with national demand/load shedding.
 8. Apply data-screening thresholds.
-9. Require at least 23 observations for each retained day.
+9. Retain dates with at least 23 distinct hour-of-day values.
 10. Export prepared datasets and exploratory figures.
 
 ### 2.2 Checked-in data results
@@ -106,9 +106,19 @@ Create the following variables in the modeling notebooks:
 
 Sort by timestamp before lag construction. Remove initial lag-null rows. The metadata reports 36,524 usable rows after this process.
 
-**Leakage control:** lag values must be constructed only from known or previously observed demand. Recursive forecasts replace future lag values with earlier forecast outputs, so forecasts farther into the horizon depend increasingly on simulated history.
+**Leakage control:** at inference, lag values must use only known or previously
+observed demand. Recursive forecasts replace future lag values with earlier
+forecast outputs, so longer-horizon forecasts depend increasingly on simulated
+history. The saved benchmark evaluation is different: it uses observed test
+period lag values for each rolling one-step prediction; see Section 5.1.
 
 **Cadence control:** use `lag23` as a row index unless timestamp regularity is verified. The daily completeness filter does not prove that every day is continuous.
+
+In the checked-in modeling CSV, 1,588 consecutive-row intervals exceed one
+hour. Among usable `lag23` values, none is exactly 23 elapsed hours earlier;
+most are 24 hours earlier, and some span multiple days. Interpret `lag23` as
+the 23rd prior retained row. The modeling code also declares an hourly
+frequency, so elapsed-time interpretation of model steps is approximate.
 
 ---
 
@@ -120,15 +130,22 @@ Update machine-specific data paths before running. In this folder, load `cleaned
 
 ### 4.2 AutoARIMA
 
-The tuning notebook compares three configurations at seasonal length 23 on its final six-calendar-month test segment:
+The notebook defines a final six-calendar-month holdout. AutoARIMA candidate
+selection uses five-window rolling cross-validation on the earlier training
+partition (`h=23`, `step_size=24`, `refit=True`), rather than that final
+holdout:
 
-| Search size | `max_p` | `max_q` | `max_P` | `max_Q` | `max_order` |
-|---|---:|---:|---:|---:|---:|
-| 2 | 2 | 2 | 1 | 1 | 3 |
-| 3 | 3 | 3 | 2 | 2 | 5 |
-| 4 | 4 | 4 | 2 | 2 | 6 |
+| Configuration | `max_p` | `max_q` | `max_P` | `max_Q` | `max_order` | `approximation` |
+|---|---:|---:|---:|---:|---:|---|
+| 1 (small) | 2 | 2 | 1 | 1 | 4 | True |
+| 2 (medium) | 3 | 3 | 1 | 1 | 5 | True |
+| 3 (broad) | 4 | 4 | 2 | 2 | 6 | True |
 
-The broadest search recorded the lowest tuning RMSE of 234.456988.
+The broadest search recorded the lowest cross-validation RMSE of 234.456988.
+This is a candidate-selection score, not a result on the final six-month
+holdout or an independent final-period estimate.
+The saved tuning output includes possible-convergence warnings for some
+AutoARIMA fits; verify convergence before relying on the ranking.
 
 ### 4.3 Gradient Boosting and XGBoost
 
@@ -158,14 +175,34 @@ For each experiment:
 
 1. select data through the end of the test year;
 2. construct the six features and target;
-3. fit the StandardScaler on training features;
-4. transform training and test features;
+3. fit the StandardScaler on training features for Gradient Boosting, XGBoost, and ANN;
+4. transform those models' training and test features, while passing raw features to AutoARIMA;
 5. fit each model on training data only;
-6. predict the final six calendar months;
+6. score each retained test row as a rolling one-step/next-observation prediction;
 7. calculate regression metrics;
 8. retain the experiment identifier with every result.
 
-**AutoARIMA evaluation caveat:** the notebook constructs holdout exogenous rows from the prepared full dataset, including `lag1` and `lag23` derived from observed demand in the test period. Therefore, its AutoARIMA scores use actual lagged-demand values at each step and do not represent a fixed-origin, recursively generated six-month forecast. The Streamlit inference path instead recursively feeds its own predictions into future lag features.
+**Evaluation interpretation:** all four benchmark models use `lag1` and
+`lag23` features constructed from observed demand across the full ordered
+dataset before the train/test split. Thus, each test row uses observed prior
+demand, including observations that occur earlier in the test window.
+Temperature and wind speed in test rows are observed weather, not archived
+weather forecasts. The results are rolling one-step/next-retained-observation
+scores across six-calendar-month windows; they are not fixed-origin
+six-month forecasts. In deployment, future demand lags must be predicted and
+future weather forecast. The Streamlit path recursively feeds predictions
+into future lag features.
+
+**Scope note:** checked-in outputs cover the main benchmark and the rerun
+Table IX information-parity and SARIMA-1S supplements. Both supplementary
+scripts now use an inclusive Dec. 31 endpoint implemented with an exclusive
+next-day bound, so all retained observations in each main test window are
+included. Both supplementary result sets report sample counts of 3,427,
+3,519, and 4,117 for 2023, 2024, and 2025, respectively. SARIMA-1S uses
+statsmodels 23-record seasonal differencing and fixed-parameter, one-step Kalman
+predictions over the observed test path.
+The regular-grid, weather-noise, and repeated-seed analyses reported in the
+accompanying manuscript remain author-reported.
 
 ### 5.2 Candidate models
 
@@ -307,11 +344,16 @@ Limitations:
 - [ ] Duplicate or missing timestamps audited.
 - [ ] Scaling fitted only on training observations.
 - [ ] Lag features created only from prior rows.
-- [ ] Test periods remain chronological and untouched.
+- [ ] Test targets remain outside model fitting; test inputs use observed lags for rolling one-step scoring.
 - [ ] Tuning holdout separated from final test holdout.
-- [ ] AutoARIMA metrics identified as using observed holdout lag regressors, not a fixed-origin recursive forecast.
+- [ ] All benchmark metrics identified as rolling one-step results using observed test-period demand lags and weather, not fixed-origin recursive forecasts.
+- [ ] Row lags are not described as fixed elapsed-hour lags unless timestamp cadence is verified.
 - [ ] Reported values match `model_results_top.csv` and include the experiment number and exact test period.
 - [ ] Saved models match feature names and scaler.
 - [ ] Package versions recorded.
 - [ ] Figures regenerated from the same data state.
 - [ ] Claims distinguish model association from causal inference.
+- [ ] Additional analyses reported in the paper (information-parity, regular-grid, weather-noise, multi-seed) are identified as not reproduced by these notebooks.
+- [ ] For the Table IX tree-model information-parity run, execute `information_parity_reproducibility.py`.
+- [ ] For SARIMA-1S, execute `sarima_1s_reproducibility.py` and verify the `(2,0,0)(1,0,1)[23]` result manifest.
+- [ ] Confirm the supplementary scripts use an inclusive Dec. 31 endpoint via an exclusive next-day bound, and verify their per-window row counts against the main evaluation windows.

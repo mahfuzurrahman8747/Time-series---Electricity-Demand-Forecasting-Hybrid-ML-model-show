@@ -4,11 +4,16 @@
 
 ## Abstract
 
-This project develops and evaluates hourly electricity-demand forecasts for Bangladesh by integrating national electricity-system observations with division-level meteorological data. The study compares an exogenous StatsForecast AutoARIMA model, Gradient Boosting, XGBoost, and a residual artificial neural network (ANN). Predictor variables include cyclic hour-of-day indicators, mean temperature, mean wind speed, and demand lags of one and 23 rows. Model performance is assessed using three chronological six-month holdout periods rather than random train-test sampling.
+This project develops and evaluates hourly electricity-demand forecasts for Bangladesh by integrating national electricity-system observations with division-level meteorological data. The study compares an exogenous StatsForecast AutoARIMA model, Gradient Boosting, XGBoost, and a residual artificial neural network (ANN). Predictor variables include cyclic hour-of-day indicators, mean temperature, mean wind speed, and demand lags of one and 23 rows. Model performance is assessed using three chronological six-month test windows rather than random train-test sampling. The saved metrics are rolling one-step/next-retained-observation scores using observed test-period demand lags and weather, not fixed-origin six-month forecasts.
 
 Across the saved seed-0 holdout results, the residual ANN achieved the lowest MAE in all three experiments: 175.583 MW for 2023, 173.363 MW for 2024, and 168.763 MW for 2025. The corresponding RMSE values were 306.265 MW, 249.468 MW, and 239.343 MW, while R² ranged from 0.9801 to 0.9884. The ANN also outperformed persistence and seasonal-naive baselines in every test window. Results are period-specific out-of-sample estimates and do not establish causality or guarantee future accuracy.
 
 **Keywords:** electricity demand; time-series forecasting; Bangladesh; load shedding; weather variables; AutoARIMA; XGBoost; gradient boosting; artificial neural network
+
+> **Current-source note:** Use the files at the project root as the active
+> documentation and results. `_audit_backup/` is a historical snapshot with
+> older metrics, metadata, and at least one outdated wind-speed unit; do not
+> cite it as the current run.
 
 ---
 
@@ -54,7 +59,7 @@ The checked-in workflow code and `merged_all_divisions_weather_data.csv` include
 |---|---:|---|---|
 | `merged_all_divisions_weather_data.csv` | 45,697 | 2020-01-01 00:00 to 2025-12-31 23:00 | Regional weather merge |
 | `cleaned_combined_data.csv` | 42,611 | 2020-01-01 03:00 to 2025-12-31 23:00 | Demand, load-shedding, and weather records |
-| `cleaned_min_hours_23.csv` | 36,547 | 2021-01-02 01:00 to 2025-12-31 23:00 | Modeling input satisfying the 23-record-per-day criterion |
+| `cleaned_min_hours_23.csv` | 36,547 | 2021-01-02 01:00 to 2025-12-31 23:00 | Modeling input satisfying the 23-distinct-hours-per-day criterion |
 
 After lag feature construction removes initial observations, the full-history model metadata reports 36,524 usable modeling rows.
 
@@ -67,7 +72,7 @@ The EDA notebook applies the following screening rules:
 - demand above 20,000 MW is removed;
 - load shedding above 1,500 MW is removed;
 - mean wind speed above 30 km/h is removed;
-- modeling days must contain at least 23 observations.
+- retained dates must contain at least 23 distinct hour-of-day values.
 
 These thresholds are data-specific screening rules in the notebook, not general or meteorological severity thresholds.
 
@@ -86,7 +91,13 @@ The final six-predictor feature matrix is:
 | `lag1` | Demand recorded one row earlier |
 | `lag23` | Demand recorded 23 rows earlier |
 
-The lag features are row shifts, not timestamp-interval guarantees. The prepared series is not guaranteed to be free of missing hourly timestamps, so irregularity should be checked before interpreting `lag23` as exactly 23 elapsed hours.
+The lag features are row shifts, not timestamp-interval guarantees. In the
+checked-in modeling dataset, 1,588 consecutive-row intervals are longer than
+one hour. Of the 36,524 usable `lag23` values, none is exactly 23 elapsed
+hours earlier: 33,902 are 24 hours earlier, and the rest span longer gaps.
+Therefore, `lag23` means the value 23 retained rows earlier, not a guaranteed
+23-hour lag. The model also declares an hourly frequency, so its time-step
+interpretation is approximate on this irregular row sequence.
 
 ```mermaid
 flowchart LR
@@ -185,9 +196,22 @@ The final model notebook uses three cumulative, chronological experiments:
 | 2 | 2021-01-01 to 2024-06-30 | 2024-07-01 to 2024-12-31 |
 | 3 | 2021-01-01 to 2025-06-30 | 2025-07-01 to 2025-12-31 |
 
-The tree-based and ANN models fit a `StandardScaler` on training features only. The holdout rows remain outside fitting and tuning for each experiment.
+The tree-based and ANN models fit a `StandardScaler` on training features
+only; AutoARIMA receives the six raw features as exogenous regressors. The
+target values in each test window are not used to fit that experiment's model.
+However, the notebook constructs lag features on the full ordered
+dataset before splitting it. Consequently, every model—including Gradient
+Boosting, XGBoost, ANN, and AutoARIMA—uses observed `lag1` and `lag23` values
+for test rows. The temperature and wind-speed inputs are also observed test
+weather, not archived weather forecasts.
 
-**AutoARIMA evaluation caveat:** the notebook builds its holdout exogenous rows from the prepared dataset, where `lag1` and `lag23` are computed from observed demand, including observations in the test window. This evaluates AutoARIMA with actual lagged-demand inputs available at each step; it is not a single fixed-origin, recursively generated six-month forecast. By contrast, the Streamlit inference path recursively constructs future lag features from predictions.
+These scores describe rolling one-step/next-retained-observation evaluation
+across six-calendar-month test windows, conditional on observed prior demand
+and observed weather. They are not fixed-origin forecasts recursively
+generated for six months, and they do not measure end-to-end operational
+forecast accuracy when future demand lags and weather must be predicted. The
+Streamlit inference path instead recursively constructs future demand lags
+from predictions and holds the user-entered weather constant.
 
 ### 6.1 Evaluation metrics
 
@@ -221,8 +245,6 @@ The following values are direct results in `model_results_top.csv`.
 | 3 | 2025-07-01–2025-12-31 | XGBoost | 192.080 | 276.982 | 1.622 | 0.9844 | 44.795 |
 | 3 | 2025-07-01–2025-12-31 | SARIMA | 389.011 | 562.181 | 3.548 | 0.9358 | -161.335 |
 
-### 7.4 Comparative figures
-
 ### 7.1 Key findings
 
 1. **The residual ANN is consistently the best model by MAE**, with 175.583 MW, 173.363 MW, and 168.763 MW in the 2023, 2024, and 2025 test windows.
@@ -253,6 +275,8 @@ For the 2025 holdout, the ANN has the lowest MAE overall (168.763 MW) and on the
 | Load-shedding observations (N=1,302) | 177.743 | 194.987 | 210.735 | 313.662 |
 
 These stress metrics are diagnostic and should not be interpreted as independent validation experiments.
+
+### 7.4 Comparative figures
 
 ![MAE comparison](paper_figures/Fig7A_MAE_comparison.png)
 
@@ -290,11 +314,65 @@ These stress metrics are diagnostic and should not be interpreted as independent
 
 ---
 
-## 8. Hyperparameter Tuning
+## 8. SARIMA-1S and Information-Parity Supplements
 
-The tuning notebook compares three AutoARIMA configurations on its final six-month tuning split and uses 100-trial Optuna searches for XGBoost and Gradient Boosting. In the recorded comparison, the lowest AutoARIMA RMSE was 234.456988 for `season_length = 23`, `max_p = 4`, `max_q = 4`, `max_P = 2`, `max_Q = 2`, and `max_order = 6`.
+The package includes standalone reproducibility scripts for SARIMA-1S and the
+Table IX information-parity analysis:
 
-This selection score is a tuning-holdout result, not an independent final-period estimate. The final notebook separately specifies fixed configurations for full experimental evaluation.
+- `sarima_1s_reproducibility.py` provides a script for SARIMA-1S with 23-record seasonal
+  differencing and statsmodels `SARIMAX`;
+- it uses the fixed `(2,0,0)(1,0,1)[23]` configuration and one-step Kalman
+  forecasts;
+- observed demand advances the filter between test rows and observed weather
+  supplies the exogenous test values;
+- it reports MAE, RMSE, MAPE, NRMSE, R² and bias;
+- it writes per-experiment forecasts and a combined result summary under
+  `reproducibility_outputs/`;
+- `information_parity_reproducibility.py` refits Gradient Boosting and XGBoost
+  with the like-for-like, extended-lag and 23-record-differenced feature sets
+  described in Table IX.
+
+Both scripts now use a half-open date interval: the configured end date is
+inclusive, and the actual filter ends at midnight on the following day. This
+includes all retained Dec. 31 observations and aligns the supplementary test
+windows with the main notebook. Both regenerated result sets record sample
+counts (`N`) of 3,427 rows in 2023, 3,519 in 2024, and 4,117 in 2025. The
+SARIMA-1S outputs include a forecast CSV for each experiment and a combined
+summary under `reproducibility_outputs/`.
+
+Run both scripts from the project directory:
+
+```bash
+python sarima_1s_reproducibility.py
+python information_parity_reproducibility.py
+```
+
+The SARIMA supplement estimates parameters on each training window and
+produces one-step-ahead predictions by filtering the ordered observed path
+with those fixed parameters. Each observed test demand therefore informs
+later test-row predictions; this is not a fixed-origin multi-step forecast.
+
+---
+
+## 9. Hyperparameter Tuning
+
+The tuning notebook defines a final six-calendar-month holdout. AutoARIMA
+candidate selection is separate: the three configurations are compared by
+five-window rolling cross-validation on the earlier training partition
+(`h=23`, `step_size=24`, `refit=True`). The broadest configuration recorded
+the lowest cross-validation RMSE, 234.456988, with `season_length = 23`,
+`max_p = 4`, `max_q = 4`, `max_P = 2`, `max_Q = 2`, and `max_order = 6`.
+That score is not a result on the final six-month holdout.
+
+The notebook also uses 100-trial Optuna searches for XGBoost and Gradient
+Boosting.
+
+This cross-validation score is a candidate-selection result, not an
+independent final-period estimate. The final notebook separately specifies
+fixed configurations for full experimental evaluation.
+The saved tuning output also includes possible-convergence warnings for some
+AutoARIMA fits, so the recorded score does not establish that every candidate
+fit converged.
 
 The tuning search spaces are preserved in:
 
@@ -303,13 +381,16 @@ The tuning search spaces are preserved in:
 
 ---
 
-## 9. Saved Outputs
+## 10. Saved Outputs
 
 | Path | Purpose |
 |---|---|
 | `cleaned_combined_data.csv` | Cleaned demand-weather dataset |
 | `cleaned_min_hours_23.csv` | Modeling dataset meeting the daily completeness criterion |
 | `model_results_top.csv` | Saved comparative metrics |
+| `stress_period_results.csv` | Stress-period metrics written by `final_model.ipynb` |
+| `peak_underforecast_results.csv` | Peak-hour under-forecast metrics written by `final_model.ipynb` |
+| `baseline_results.csv` | Persistence and seasonal-naive baseline metrics written by `final_model.ipynb` |
 | `model_hyperparameters.csv` | Final explicit settings and tuning notes |
 | `paper_figures/` | Publication-oriented figures |
 | `saved_models/M_GBoosting.pkl` | Fitted Gradient Boosting model |
@@ -324,7 +405,7 @@ The tuning search spaces are preserved in:
 
 ---
 
-## 10. Reproducible Execution
+## 11. Reproducible Execution
 
 ### Environment
 
@@ -348,6 +429,27 @@ Run the following notebooks from this directory:
 
 Several cells contain machine-specific absolute paths. Update them to the current raw data locations before rerunning. Use `cleaned_min_hours_23.csv` in this directory for the tuning and final model workflows.
 
+### Scope of reproducibility
+
+The checked-in main benchmark results cover the six-feature Gradient Boosting,
+XGBoost, residual ANN, and StatsForecast AutoARIMA models, three chronological
+test windows, persistence and seasonal-naive baselines, stress-period tables,
+SHAP analysis, and saved artifacts. The test metrics are rolling one-step
+scores using observed demand lags and observed weather, as described in
+Section 6.
+
+The `information_parity_reproducibility.py` script and its regenerated CSV
+provide extended-lag and differenced-form runs for Gradient Boosting and
+XGBoost across the full test windows. The `sarima_1s_reproducibility.py`
+script and its per-experiment forecasts and combined summary provide the
+SARIMA-1S results for those same windows. Both use an inclusive Dec. 31
+endpoint implemented as an exclusive next-day bound. The regular-grid
+elapsed-time-lag check, weather-noise and no-weather sensitivity tests, and
+repeated-seed reruns remain author-reported and are not included as scripts.
+
+The saved ANN and tree-model results in `model_results_top.csv` are the seed-0
+/ random_state-42 run of `final_model.ipynb`.
+
 ### Optional Streamlit interface
 
 ```bash
@@ -360,22 +462,23 @@ See `STREAMLIT_GUIDE.md` for interface instructions and limitations.
 
 ---
 
-## 11. Limitations
+## 12. Limitations
 
 - The reported demand may be supply-constrained during load-shedding periods and is not necessarily latent electricity demand.
 - Three holdout windows provide temporal evidence but do not replace an independently observed future test set.
 - Model rankings vary between periods; no ranking should be generalized beyond the recorded windows.
 - Lag features are row-based and may be unreliable if timestamps contain gaps.
 - Daily completeness filtering is not the same as a guaranteed continuous hourly series.
-- Future weather and demand-lag inputs must be known or forecast; using end-of-period observed values for future forecasts would introduce leakage.
-- AutoARIMA holdout scores use observed test-period lag regressors; they are not equivalent to a fixed-origin multi-step forecast using recursively predicted lags.
+- All main benchmark scores use observed test-period demand lags and observed weather; they are rolling one-step results, not fixed-origin multi-step forecasts or weather-forecast evaluations.
+- Future weather and demand-lag inputs must be known or forecast for deployment; the retrospective test inputs are not all available in advance.
 - The currently saved AutoARIMA prediction-interval figure is numerically implausible and must be regenerated before it is interpreted or published.
 - The ANN and tree artifacts require the exact saved scaler and ordered feature list.
 - Publication figures and saved artifacts reflect a particular package environment and dataset state. Re-run and record package versions for exact reproduction.
+- Table IX information-parity runs are reproducible for Gradient Boosting and XGBoost through `information_parity_reproducibility.py`; regular-grid, weather-noise and repeated-seed runs remain author-reported; see "Scope of reproducibility" in Section 11.
 
 ---
 
-## 12. Project Documentation
+## 13. Project Documentation
 
 - [`WORKFLOW.md`](WORKFLOW.md): end-to-end methodology and execution procedure
 - [`project_diagram.md`](project_diagram.md): detailed Mermaid process diagram
